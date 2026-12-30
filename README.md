@@ -1,68 +1,58 @@
 # nova-dock
 
-Custom screens for the **SteelSeries Arctis Nova Pro** base station OLED (128×64, 1-bit), written in Rust.
-It talks to the dock directly over USB HID, so SteelSeries GG is not needed. It runs in the system tray and uses less than 1% of one CPU core.
+Custom screens for the **SteelSeries Arctis Nova Pro** base station OLED (128×64), written in Rust.
+It talks to the dock directly over USB, so SteelSeries GG is not needed. It lives in the system tray and uses less than 1% of one CPU core.
+
+![Clock, system, music, weather, timer and notification screens](docs/pages.png)
+
+![The nine visualizer styles](docs/visualizers.gif)
+
+*Rendered by the app itself, with sample data.*
 
 ## Download
 Get **nova-dock-…-windows-x64.zip** from the [latest release](https://github.com/Tnhem/nova-dock/releases/latest), extract it anywhere and run `nova-dock.exe`. Keep the exe next to the `fonts` folder.
 
 The exe isn't code-signed, so Windows SmartScreen may warn on first run (*More info → Run anyway*).
 
-## Pages
-- **clock**: large time, a seconds line, the date and the headset battery
-- **system**: a table of rows with a thin usage bar under each, plus network speeds
-  - CPU: usage, clock and temperature
-  - GPU: usage, clock and temperature
-  - RAM and VRAM: used / total
-  - The details shorten to fit the chosen font
-- **music**: the current track (Spotify, browser, etc. through Windows media controls) above a visualizer
-- **visualizer**: a full-screen visualizer
-- **pioneer**: plays original Pioneer car-stereo screen animations (`.lkd` clips, see below)
+**Supported docks:** Arctis Nova Pro Wireless is tested. The wired Nova Pro and the Xbox versions use the same protocol and are recognised, but nobody has confirmed them yet. If you have one, please send a [device report](https://github.com/Tnhem/nova-dock/issues/new?template=device.yml).
 
-While audio is playing it switches to **music** automatically. When you turn the volume knob, a volume overlay pops up.
+## Pages
+- **clock**: large time, the date, the headset battery and an optional seconds line
+- **system**: CPU, GPU, RAM and VRAM with usage bars, clocks and temperatures, plus network speeds
+- **music**: the current track with a progress bar, above a visualizer. Shows the position while paused
+- **visualizer**: a full-screen visualizer
+- **headset**: headset and spare battery
+- **weather**: current conditions, high and low for a place you choose
+- **timer**: a countdown that flashes when time is up
+
+Turn pages on and off in Settings. While a media app is playing sound, nova-dock switches to **music** by itself; other sounds, such as chat pings, don't trigger it. Turning the volume knob shows the volume.
 
 ### Visualizer styles
-- **bars**: 32 spectrum bars
-- **segments**: hi-fi LED meter made of stacked blocks
-- **mirror**: bars grow up and down from the centre, with bass in the middle
-- **mountain**: a smooth spectrum outline with a dithered fill
-- **scope**: the raw waveform, like an oscilloscope
-- **waterfall**: a scrolling spectrogram
-- **radial**: spokes around a ring that pulses with the bass
-- **warp**: a starfield that speeds up with the music
-- **dolphin**: a nod to the old Pioneer head units. A dolphin swims at night, jumps out of the waves on bass beats, and splashes and ripples the water
-- **pioneer**: plays a Pioneer clip under the song title
+**bars**, **segments** (LED meter), **mirror**, **mountain** (filled spectrum), **scope** (waveform), **waterfall** (spectrogram), **radial**, **warp** (starfield) and **dolphin** (a night sea that reacts to the beat). `auto` changes style with every track and every `visualizer_auto_seconds`.
 
-`auto` switches style on every new track and every `visualizer_auto_seconds`.
+## Screen sleep
+To protect the OLED from burn-in, the screen goes blank after 10 minutes without keyboard or mouse, and while the PC is locked. Sound or a running timer keeps it on. Settings can change the time, dim the screen instead, or also sleep while the headset is off.
 
-## Build and run
-Needs Windows and a Rust toolchain.
+## Alerts
+- **Low battery:** a warning when the headset drops to 25%, and again at 12%.
+- **Windows notifications:** off by default. When on, new notifications (Discord, mail and so on) appear for a few seconds. Nothing is shown while the PC is locked or the screen is asleep.
 
-```
-cd rust
-cargo build --release
-target\release\nova-dock.exe
-```
-
-- **Run modes:**
-  - `nova-dock.exe` is the tray app.
-  - `--no-tray` runs it in a console; Ctrl+C restores the stock screen.
-  - `--preview out.pgm` renders every page, font and style to an image without using the dock.
-- **Files:** the exe finds `config.json`, `fonts/` and `clips/` by walking up from its own folder, so running it from `rust/target/release` uses the repository root. Set `NOVA_DOCK_HOME` to use another folder.
-- **Settings:** `config.json` is created on first run.
-
-## Tray
-- **Right-click** the icon to pick a page, a visualizer style, a Pioneer clip, a font or the brightness. The same menu toggles the SteelSeries screen and *Start with Windows*.
-- **Double-click** the icon, or choose *Settings…*, to open a window with a live preview of the dock and every setting. The settings window is a separate process that only exists while it's open.
-- Changes take effect immediately and are saved to `config.json`.
+## Tray and settings
+- **Right-click** the icon for pages, the timer, visualizer styles, fonts and brightness, and to switch to the SteelSeries screen.
+- **Double-click** it for the settings window, with a live preview of the dock.
 - **Quit** gives the screen back to SteelSeries.
+
+If something goes wrong, *Open log* in the tray menu opens `nova-dock.log`. It never contains song titles or notification text.
 
 ## Hotkeys
 | Keys | Action |
 |---|---|
 | Ctrl+Alt+→ / ← | next / previous page |
-| Ctrl+Alt+↑ | next visualizer style (auto → bars → … → pioneer) |
-| Ctrl+Alt+↓ | switch between the stock SteelSeries screen and this app |
+| Ctrl+Alt+↑ | next visualizer style |
+| Ctrl+Alt+↓ | switch between the SteelSeries screen and nova-dock |
+| not set | start / pause the timer |
+
+Change them in Settings. If another program already uses a combination, Settings says so.
 
 ## Fonts
 Pick a font in the tray menu (*Font*), or in Settings. Each font is drawn at the size where it lands exactly on the pixel grid.
@@ -81,7 +71,7 @@ Pick a font in the tray menu (*Font*), or in Settings. Each font is drawn at the
 - Font licences are in [`fonts/LICENSES.md`](fonts/LICENSES.md).
 
 ### Adding your own fonts
-Drop a `.ttf` or `.otf` into `fonts/` and restart nova-dock; it then shows up in the tray menu and in Settings. There are two ways to tell it the pixel size:
+Drop a `.ttf` or `.otf` into `fonts/`; it shows up in the tray menu and in Settings within a few seconds. There are two ways to tell it the pixel size:
 - **In the file name:** put `@` and the size before the extension, e.g. `My Font@12.ttf`. Underscores and dashes in the name become spaces in the menu.
 - **In `fonts/fonts.json`**, which also lets you use a file more than once or pick the menu label:
   ```json
@@ -98,7 +88,8 @@ Use the size the font was designed for, or a whole multiple of it. That's usuall
 | Value | Where it comes from |
 |---|---|
 | CPU MHz | Windows performance counter (the *Speed* that Task Manager shows) |
-| GPU usage, clock, temperature, VRAM | NVIDIA NVML, which comes with the driver |
+| NVIDIA GPU | NVML, which comes with the driver |
+| AMD and Intel GPU | the Windows sources behind Task Manager. Drivers that don't report clock or temperature leave them out |
 | CPU temperature | HWiNFO or LibreHardwareMonitor, while one of them is running |
 
 Nothing needs admin rights.
@@ -107,40 +98,55 @@ Windows itself can't read Ryzen or Intel core temperatures without a kernel driv
 - **HWiNFO**, with *Shared Memory Support* turned on in its settings
 - **LibreHardwareMonitor**, with *Options → Remote Web Server* turned on
 
-## Pioneer clips
-The **pioneer** page and visualizer style play `.lkd` animations from old Pioneer/Carrozzeria head units, such as the leaping dolphins.
-- The clips are not included here, because the artwork is Pioneer's.
-- [carozerra](https://github.com/youxufkhan/carozerra) worked out the `.lkd` format and collects the clips in `assets/clips`. Copy those `.lkd` files into a `clips/` folder next to `fonts/`.
-- `movie8_f` is the leaping dolphins. `auto` shuffles through the animated clips.
-- They play at 16 fps like the original, or faster with louder music if you turn that on.
-- `fill` crops each clip to cover the 128×64 screen. `fit` shows the whole clip with black bars. `stretch` squeezes the whole clip onto the screen.
-- The original screen's four tones (black, two shades of cyan, white) are dithered onto the 1-bit screen.
+## Privacy
+nova-dock only goes online for the weather page. While that page is on and has a place set, it sends the place name and its coordinates to [Open-Meteo](https://open-meteo.com/) every 15 minutes. Weather data by Open-Meteo.com, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-## Config (`config.json`, read again while the app runs)
-- `pages`: the order of pages, chosen from `clock`, `system`, `music`, `visualizer` and `pioneer`
-- `rotate_seconds`: cycles through the pages automatically (0 = off)
-- `auto_music`: shows the music page while sound is playing
+## Config
+Everything is stored in `config.json` next to `fonts/`, and changes apply while the app runs. If you edit it by hand and make a mistake, nova-dock keeps the last good settings and says what's wrong in Settings. The next change you make there repairs the file and keeps your version as `config.broken.json`.
+
+- `pages`: the order of pages, from `clock`, `system`, `music`, `visualizer`, `headset`, `weather` and `timer`
+- `rotate_seconds`: change page automatically (0 = off)
+- `auto_music`: switch to the music page while a media app plays
+- `music_progress`: the progress bar on the music page
 - `brightness`: 1–10
-- `clock_24h`: 24-hour clock on or off
-- `font`: `pixel-operator`, `minecraft`, `minecraft-large`, `press-start`, `silkscreen`, `unifont`, or the name of a font you added
+- `sleep_minutes`: idle time before the screen sleeps (0 = never)
+- `sleep_on_lock`, `sleep_headset_off`: also sleep while the PC is locked / the headset is off
+- `sleep_mode`: `off` (blank) or `dim`
+- `low_battery_warning`: warn when the headset battery is low
+- `clock_24h`: 24-hour clock, otherwise AM/PM
+- `clock_seconds_bar`: the line under the clock that fills up over each minute
 - `clock_font`: `classic` (Bahnschrift) or `pixel` (the chosen font, scaled up)
-- `clock_seconds_bar`: the thin line under the clock that fills up over each minute
-- `visualizer`: `auto` or one style name
+- `font`: `pixel-operator`, `minecraft`, `minecraft-large`, `press-start`, `silkscreen`, `unifont`, or the name of a font you added
+- `visualizer`: `auto` or a style name
 - `visualizer_auto_seconds`: how often `auto` changes style
-- `visualizer_peaks`: peak-hold markers above the bars (off by default)
-- `clip`: `auto` or a clip name from `clips/`, without `.lkd`
-- `clip_fit`: `fill`, `fit` or `stretch`
-- `clip_fps`: playback speed in frames per second
-- `clip_auto_seconds`: how often `auto` changes clip
-- `clip_react`: play faster with louder music
+- `visualizer_peaks`: peak markers above the bars
 - `audio_device`: part of the output device name to visualize (`""` = default output)
-- `pixel_shift_minutes`: moves the picture by 1 px every N minutes to protect against burn-in
+- `weather_location`: a place such as `Istanbul` or `Paris, Texas`
+- `weather_fahrenheit`: °F instead of °C
+- `timer_minutes`: length of the timer
+- `notifications`, `notification_seconds`: show Windows notifications, and for how long
+- `pixel_shift_minutes`: moves the picture by 1 px every N minutes against burn-in (0 = off)
+- `hotkeys`: combinations such as `Ctrl+Alt+Right` or `F13` (`""` = none)
+
+## Build from source
+Needs Windows and a Rust toolchain.
+
+```
+cd rust
+cargo test
+cargo build --release
+target\release\nova-dock.exe
+```
+
+- `--no-tray` runs in the terminal; Ctrl+C restores the SteelSeries screen.
+- `--preview out.pgm` renders every page, font and style to an image, without the dock.
+- The exe finds `config.json` and `fonts/` by walking up from its own folder, so a build uses the repository root. Set `NOVA_DOCK_HOME` to use another folder.
 
 ## Resource use
 | | |
 |---|---|
-| Idle (clock page) | 23 MB (5 MB private), under 1% of one core |
-| System page | 54 MB (33 MB private): NVIDIA's NVML library allocates about 28 MB once it starts, so it's only loaded the first time the system page is shown |
+| Clock page | about 29 MB (5 MB private), under 1% of one core |
+| System page | about 30 MB more on NVIDIA: the NVML library is loaded the first time the page is shown |
 | Visualizer at 30 fps | a few % of one core |
 | Settings window | its own process, only while open |
 
@@ -153,3 +159,6 @@ The protocol comes from [JerwuQu/ggoled](https://github.com/JerwuQu/ggoled).
 - **Status:** the volume (`07 25`), battery (`07 b7`) and connection (`07 b5`) events arrive on usage page `0xFF00`. `06 b0` asks for the battery and connection state.
 - **Keeping it light:** a frame identical to the last one is not sent. Static pages redraw twice a second. Only the animated pages run at 30 fps, and only while something is moving.
 - **Audio:** captured with WASAPI loopback from the default output device, then a 4096-point FFT splits it into 64 log-spaced bands.
+
+## License
+[MIT](LICENSE). The fonts have their own licences, listed in [`fonts/LICENSES.md`](fonts/LICENSES.md).

@@ -1,0 +1,25 @@
+name: Bug report
+description: Something doesn't work
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did the dock show?
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Dock
+      options:
+        - Arctis Nova Pro Wireless
+        - Arctis Nova Pro Wireless (Xbox)
+        - Arctis Nova Pro (wired)
+        - Arctis Nova Pro (wired, Xbox)
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: nova-dock.log
+      description: Tray menu > Open log. It doesn't contain song titles or notification text.
+      render: text

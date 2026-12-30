@@ -1,9 +1,12 @@
 # Only the Rust version is published; everything else in this folder stays local.
 /*
 !/.gitignore
+!/.github/
+!/LICENSE
 !/README.md
-!/rust/
+!/docs/
 !/fonts/
+!/rust/
 
 # Rust build output
 /rust/target/

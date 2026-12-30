@@ -1,0 +1,23 @@
+name: Device report
+description: Tell us whether nova-dock works with your dock (the wired Nova Pro especially)
+labels: [device]
+body:
+  - type: input
+    attributes:
+      label: Model
+      placeholder: Arctis Nova Pro (wired, PC)
+    validations:
+      required: true
+  - type: checkboxes
+    attributes:
+      label: What works?
+      options:
+        - label: The screen shows nova-dock's pages
+        - label: Turning the volume knob shows the volume
+        - label: Brightness can be changed
+        - label: Quit brings the SteelSeries screen back
+  - type: textarea
+    attributes:
+      label: nova-dock.log
+      description: Tray menu > Open log
+      render: text

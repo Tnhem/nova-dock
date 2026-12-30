@@ -4,6 +4,7 @@
 use crate::app::Shared;
 use crate::canvas::{H, W};
 use crate::config;
+use crate::log;
 use crate::text::fonts;
 use crate::viz::STYLES;
 use serde_json::{json, Value};
@@ -13,20 +14,24 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub const PAGE_NAMES: &[(&str, &str)] =
-    &[("clock", "Clock"), ("system", "System"), ("music", "Music"), ("visualizer", "Visualizer"), ("pioneer", "Pioneer clips")];
-pub const CLIP_NOTES: &[(&str, &str)] = &[("movie8_f", "dolphins"), ("movie5", "carrozzeria logo"), ("movie7", "fight movie")];
+pub const PAGE_NAMES: &[(&str, &str)] = &[
+    ("clock", "Clock"),
+    ("system", "System"),
+    ("music", "Music"),
+    ("visualizer", "Visualizer"),
+    ("headset", "Headset battery"),
+    ("weather", "Weather"),
+    ("timer", "Timer"),
+];
+const TIMER_CHOICES: &[u32] = &[5, 10, 15, 25, 45, 60];
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "nova-dock-rs";
 
-pub fn clip_label(name: &str) -> String {
-    match CLIP_NOTES.iter().find(|c| c.0 == name) {
-        Some((_, note)) => format!("{name} ({note})"),
-        None => name.to_string(),
-    }
+/// Open a file in the program Windows uses for it.
+pub fn open_file(path: &std::path::Path) {
+    let _ = Command::new("explorer").arg(path).spawn();
 }
 
 // ---------------- start with Windows (HKCU Run key) ----------------
@@ -48,6 +53,20 @@ pub fn set_autostart(on: bool) {
         let _ = k.set_value(RUN_NAME, &format!("\"{}\"", exe.display()));
     } else {
         let _ = k.delete_value(RUN_NAME);
+    }
+}
+
+/// The app folder was moved: point "Start with Windows" at this copy. Left alone while the registered
+/// program still exists, so running a second copy doesn't take over.
+fn repair_autostart() {
+    let old = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(RUN_KEY)
+        .and_then(|k| k.get_value::<String, _>(RUN_NAME));
+    if let Ok(old) = old {
+        if !std::path::Path::new(old.trim_matches('"')).exists() {
+            set_autostart(true);
+            log!("Start with Windows pointed to a missing program; updated");
+        }
     }
 }
 
@@ -109,6 +128,8 @@ impl SettingsHost {
                     match line.split_once(' ') {
                         Some(("PAGE", n)) => s.step_page(n.parse().unwrap_or(1)),
                         Some(("PAUSE", v)) => s.set_paused(v == "1"),
+                        Some(("TIMER", "TOGGLE")) => s.timer_toggle(),
+                        Some(("TIMER", "RESET")) => s.timer.reset(),
                         _ => {}
                     }
                 }
@@ -129,14 +150,15 @@ impl SettingsHost {
                     "Base station not found, retrying…".to_string()
                 } else if s.paused {
                     "Showing the SteelSeries screen".to_string()
-                } else if s.page == "pioneer" || (crate::pages::ANIMATED.contains(&s.page.as_str()) && s.viz_style == "pioneer") {
-                    format!("Page: {} · {}", s.page, s.clip.clone().unwrap_or_default())
+                } else if s.asleep {
+                    "Screen asleep".to_string()
                 } else if crate::pages::ANIMATED.contains(&s.page.as_str()) {
                     format!("Page: {} · {}", s.page, s.viz_style)
                 } else {
                     format!("Page: {}", s.page)
                 };
-                format!("FRAME {hex}\nSTATUS {status}\nPAUSED {}\n", s.paused as u8)
+                let problem = s.problem().unwrap_or_default().replace('\n', " ");
+                format!("FRAME {hex}\nSTATUS {status}\nPROBLEM {problem}\nPAUSED {}\n", s.paused as u8)
             };
             let mut g = stdin.lock().unwrap();
             let Some(w) = g.as_mut() else { break };
@@ -162,8 +184,12 @@ enum Action {
     Set(&'static str, Value),
     Toggle(&'static str),
     Pause,
+    TimerStart(u32),
+    TimerToggle,
+    TimerReset,
     Autostart,
     OpenConfig,
+    OpenLog,
     Quit,
 }
 
@@ -179,6 +205,7 @@ struct TrayMenu {
     actions: HashMap<MenuId, Action>,
     checks: Vec<(CheckMenuItem, Check)>,
     pages: Vec<(CheckMenuItem, String)>,
+    font: Submenu,
 }
 
 impl TrayMenu {
@@ -199,6 +226,22 @@ impl TrayMenu {
         self.check(label, Action::Set(key, v.clone()), Check::Is(key, v))
     }
 
+    /// List the fonts, again when some were added or removed.
+    fn fill_fonts(&mut self) -> anyhow::Result<()> {
+        let old: Vec<CheckMenuItem> =
+            self.checks.iter().filter(|(_, c)| matches!(c, Check::Is("font", _))).map(|(i, _)| i.clone()).collect();
+        self.checks.retain(|(_, c)| !matches!(c, Check::Is("font", _)));
+        for i in old {
+            self.font.remove(&i)?;
+            self.actions.remove(i.id());
+        }
+        for f in fonts().iter() {
+            let i = self.radio(&f.label, "font", json!(f.key));
+            self.font.append(&i)?;
+        }
+        Ok(())
+    }
+
     fn sync(&self, shared: &Shared) {
         let s = shared.lock().unwrap();
         let cfg = serde_json::to_value(&s.cfg).unwrap_or_default();
@@ -217,8 +260,8 @@ impl TrayMenu {
     }
 }
 
-fn build_menu(shared: &Shared) -> anyhow::Result<(Menu, TrayMenu)> {
-    let mut m = TrayMenu { actions: HashMap::new(), checks: vec![], pages: vec![] };
+fn build_menu() -> anyhow::Result<(Menu, TrayMenu)> {
+    let mut m = TrayMenu { actions: HashMap::new(), checks: vec![], pages: vec![], font: Submenu::new("Font", true) };
     let menu = Menu::new();
     let sep = PredefinedMenuItem::separator;
 
@@ -235,26 +278,14 @@ fn build_menu(shared: &Shared) -> anyhow::Result<(Menu, TrayMenu)> {
         label[..1].make_ascii_uppercase();
         vis.append(&m.radio(&label, "visualizer", json!(s)))?;
     }
-    let clip = Submenu::new("Pioneer clip", true);
-    clip.append(&m.radio("Auto (shuffle)", "clip", json!("auto")))?;
-    clip.append(&sep())?;
-    let names = shared.lock().unwrap().clip_names.clone();
-    let mut groups: Vec<(&str, Submenu)> = vec![];
-    for n in &names {
-        let g = crate::lkd::group(n);
-        if !groups.iter().any(|(k, _)| *k == g) {
-            groups.push((g, Submenu::new(g, true)));
-        }
-        let sub = &groups.iter().find(|(k, _)| *k == g).unwrap().1;
-        sub.append(&m.radio(&clip_label(n), "clip", json!(n)))?;
+    m.fill_fonts()?;
+    let timer = Submenu::new("Timer", true);
+    for n in TIMER_CHOICES {
+        timer.append(&m.item(&format!("Start {n} minutes"), Action::TimerStart(*n)))?;
     }
-    for (_, sub) in &groups {
-        clip.append(sub)?;
-    }
-    let font = Submenu::new("Font", true);
-    for f in fonts() {
-        font.append(&m.radio(&f.label, "font", json!(f.key)))?;
-    }
+    timer.append(&sep())?;
+    timer.append(&m.item("Pause / continue", Action::TimerToggle))?;
+    timer.append(&m.item("Stop", Action::TimerReset))?;
     let clock = Submenu::new("Big clock", true);
     clock.append(&m.radio("Classic", "clock_font", json!("classic")))?;
     clock.append(&m.radio("Pixel (uses the font)", "clock_font", json!("pixel")))?;
@@ -267,11 +298,12 @@ fn build_menu(shared: &Shared) -> anyhow::Result<(Menu, TrayMenu)> {
     let pause = m.check("Show SteelSeries screen", Action::Pause, Check::Paused);
     let auto = m.check("Start with Windows", Action::Autostart, Check::Autostart);
     let open = m.item("Open config.json", Action::OpenConfig);
+    let log = m.item("Open log", Action::OpenLog);
     let quit = m.item("Quit", Action::Quit);
     let (s1, s2, s3) = (sep(), sep(), sep());
     let items: Vec<&dyn IsMenuItem> = vec![
-        &settings, &s1, &page, &vis, &clip, &font, &clock, &bright, &auto_music, &secs, &s2, &pause, &auto, &open, &s3,
-        &quit,
+        &settings, &s1, &page, &timer, &vis, &m.font, &clock, &bright, &auto_music, &secs, &s2, &pause, &auto, &open, &log,
+        &s3, &quit,
     ];
     menu.append_items(&items)?;
     Ok((menu, m))
@@ -279,7 +311,8 @@ fn build_menu(shared: &Shared) -> anyhow::Result<(Menu, TrayMenu)> {
 
 /// Main-thread entry: tray icon + hotkeys. Returns when the user quits.
 pub fn run(shared: Shared) -> anyhow::Result<()> {
-    let (menu, tm) = build_menu(&shared)?;
+    repair_autostart();
+    let (menu, mut tm) = build_menu()?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
@@ -288,12 +321,10 @@ pub fn run(shared: Shared) -> anyhow::Result<()> {
         .build()?;
     let mut host = SettingsHost::default();
     unsafe {
-        let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-        for (id, vk) in [(1, VK_RIGHT), (2, VK_LEFT), (3, VK_DOWN), (4, VK_UP)] {
-            let _ = RegisterHotKey(None, id, mods, vk.0 as u32);
-        }
         SetTimer(None, 0, 250, None); // wake up regularly to sync the menu
     }
+    let mut hotkeys = None; // registered on the first timer tick
+    let mut font_list = fonts();
     let mut connected = None;
     tm.sync(&shared);
     let mut msg = MSG::default();
@@ -325,15 +356,31 @@ pub fn run(shared: Shared) -> anyhow::Result<()> {
                     s.set_paused(p);
                 }
                 Some(Action::Autostart) => set_autostart(!autostart_enabled()),
-                Some(Action::OpenConfig) => {
-                    let _ = Command::new("cmd").args(["/c", "start", "", &config::config_path().display().to_string()]).spawn();
-                }
+                Some(Action::TimerStart(n)) => shared.lock().unwrap().timer_start(*n),
+                Some(Action::TimerToggle) => shared.lock().unwrap().timer_toggle(),
+                Some(Action::TimerReset) => shared.lock().unwrap().timer.reset(),
+                Some(Action::OpenConfig) => open_file(&config::config_path()),
+                Some(Action::OpenLog) => open_file(&crate::log::path()),
                 Some(Action::Quit) => break 'outer,
                 None => {}
             }
             tm.sync(&shared);
         }
         if msg.message == WM_TIMER {
+            let wanted = shared.lock().unwrap().cfg.hotkeys.clone();
+            if hotkeys.as_ref() != Some(&wanted) {
+                let problems = crate::hotkeys::register(&wanted);
+                shared.lock().unwrap().hotkey_problems = problems;
+                hotkeys = Some(wanted);
+            }
+            let list = fonts();
+            if !Arc::ptr_eq(&list, &font_list) {
+                font_list = list;
+                if let Err(e) = tm.fill_fonts() {
+                    log!("font menu: {e}");
+                }
+                tm.sync(&shared);
+            }
             let (changed, conn, page) = {
                 let mut s = shared.lock().unwrap();
                 let c = s.changed;

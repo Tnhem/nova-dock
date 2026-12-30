@@ -5,7 +5,8 @@ use ab_glyph::{point, Font, FontVec, GlyphId, PxScale, ScaleFont};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 /// Built-in fonts: name -> (file in fonts/, pixel size where it lands on the pixel grid, label).
 pub const BUILTIN: &[(&str, &str, f32, &str)] = &[
@@ -24,52 +25,66 @@ pub struct FontDef {
     pub label: String,
 }
 
-/// Built-in fonts plus user fonts from fonts/, read once at startup:
+type Stamp = (Option<SystemTime>, Option<SystemTime>);
+static FONTS: Mutex<Option<(Stamp, Arc<Vec<FontDef>>)>> = Mutex::new(None);
+
+/// Built-in fonts plus user fonts from fonts/, read again when the folder or fonts.json changes:
 /// - `fonts/fonts.json`: `[{"file": "x.ttf", "size": 12, "name": "x", "label": "X"}]` (name/label optional)
 /// - any `Name@12.ttf` / `Name@12.otf`: the number after @ is the pixel size
-pub fn fonts() -> &'static [FontDef] {
-    static ALL: OnceLock<Vec<FontDef>> = OnceLock::new();
-    ALL.get_or_init(|| {
-        let mut all: Vec<FontDef> = BUILTIN
-            .iter()
-            .map(|&(key, file, size, label)| FontDef { key: key.into(), file: file.into(), size, label: label.into() })
-            .collect();
-        let dir = crate::config::data_dir().join("fonts");
-        let slug = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
-        let add = |all: &mut Vec<FontDef>, mut f: FontDef| {
-            if f.size > 0.0 && dir.join(&f.file).is_file() && !all.iter().any(|a| a.key == f.key) {
-                f.label = f.label.trim().to_string();
-                all.push(f);
-            }
+pub fn fonts() -> Arc<Vec<FontDef>> {
+    let dir = crate::config::data_dir().join("fonts");
+    let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let stamp = (time(&dir), time(&dir.join("fonts.json")));
+    let mut cache = FONTS.lock().unwrap();
+    match &*cache {
+        Some((s, all)) if *s == stamp => all.clone(),
+        _ => {
+            let all = Arc::new(scan(&dir));
+            *cache = Some((stamp, all.clone()));
+            all
+        }
+    }
+}
+
+fn scan(dir: &Path) -> Vec<FontDef> {
+    let mut all: Vec<FontDef> = BUILTIN
+        .iter()
+        .map(|&(key, file, size, label)| FontDef { key: key.into(), file: file.into(), size, label: label.into() })
+        .collect();
+    let slug = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
+    let add = |all: &mut Vec<FontDef>, mut f: FontDef| {
+        if f.size > 0.0 && dir.join(&f.file).is_file() && !all.iter().any(|a| a.key == f.key) {
+            f.label = f.label.trim().to_string();
+            all.push(f);
+        }
+    };
+    if let Some(list) = std::fs::read_to_string(dir.join("fonts.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
+    {
+        for v in list {
+            let (Some(file), Some(size)) = (v["file"].as_str(), v["size"].as_f64()) else { continue };
+            let stem = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or(file);
+            let label = v["label"].as_str().unwrap_or(stem).to_string();
+            let key = v["name"].as_str().map(str::to_string).unwrap_or_else(|| slug(&format!("{stem} {size}")));
+            add(&mut all, FontDef { key, file: file.into(), size: size as f32, label });
+        }
+    }
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
+    files.sort();
+    for file in files {
+        let lower = file.to_lowercase();
+        let Some(stem) = lower.strip_suffix(".ttf").or_else(|| lower.strip_suffix(".otf")).map(|_| &file[..file.len() - 4]) else {
+            continue;
         };
-        if let Some(list) = std::fs::read_to_string(dir.join("fonts.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
-        {
-            for v in list {
-                let (Some(file), Some(size)) = (v["file"].as_str(), v["size"].as_f64()) else { continue };
-                let stem = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or(file);
-                let label = v["label"].as_str().unwrap_or(stem).to_string();
-                let key = v["name"].as_str().map(str::to_string).unwrap_or_else(|| slug(&format!("{stem} {size}")));
-                add(&mut all, FontDef { key, file: file.into(), size: size as f32, label });
-            }
-        }
-        let mut files: Vec<String> = std::fs::read_dir(&dir)
-            .map(|rd| rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
-            .unwrap_or_default();
-        files.sort();
-        for file in files {
-            let lower = file.to_lowercase();
-            let Some(stem) = lower.strip_suffix(".ttf").or_else(|| lower.strip_suffix(".otf")).map(|_| &file[..file.len() - 4]) else {
-                continue;
-            };
-            let Some((name, size)) = stem.rsplit_once('@') else { continue };
-            let Ok(size) = size.trim().parse::<f32>() else { continue };
-            let label = name.replace(['_', '-'], " ");
-            add(&mut all, FontDef { key: slug(&format!("{name} {size}")), file: file.clone(), size, label });
-        }
-        all
-    })
+        let Some((name, size)) = stem.rsplit_once('@') else { continue };
+        let Ok(size) = size.trim().parse::<f32>() else { continue };
+        let label = name.replace(['_', '-'], " ");
+        add(&mut all, FontDef { key: slug(&format!("{name} {size}")), file: file.clone(), size, label });
+    }
+    all
 }
 
 /// One font at one pixel size.
@@ -290,6 +305,36 @@ impl BigFont {
         match c.bbox() {
             Some((x0, y0, x1, y1)) => c.crop(x0, y0, x1, y1),
             None => Canvas::new(1, 1),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_user_fonts() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fonts");
+        let dir = std::env::temp_dir().join(format!("nova-dock-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["My_Font@8.ttf", "NoSize.ttf", "Bad@x.ttf"] {
+            std::fs::copy(src.join("Silkscreen-Regular.ttf"), dir.join(f)).unwrap();
+        }
+        std::fs::write(dir.join("fonts.json"), r#"[{"file": "NoSize.ttf", "size": 16, "label": "Big"}, {"file": "gone.ttf", "size": 9}]"#).unwrap();
+        let found = scan(&dir);
+        let user: Vec<(&str, &str, f32)> =
+            found.iter().skip(BUILTIN.len()).map(|f| (f.key.as_str(), f.label.as_str(), f.size)).collect();
+        assert_eq!(user, [("nosize-16", "Big", 16.0), ("my-font-8", "My Font", 8.0)]);
+    }
+
+    #[test]
+    fn built_in_fonts_load_and_fall_back_for_chinese() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fonts");
+        for (key, ..) in BUILTIN {
+            let t = Text::new(&dir, key);
+            assert!(t.primary.is_some(), "{key}");
+            assert!(t.width("\u{6674}") > 8.0, "{key}");
         }
     }
 }

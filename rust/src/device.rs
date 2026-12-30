@@ -107,6 +107,11 @@ pub struct Status {
 }
 
 impl Status {
+    /// A quarter or less. 0 is what the dock reports when it doesn't know.
+    pub fn battery_low(&self) -> bool {
+        self.connected != Some(false) && self.battery.is_some_and(|b| (1..=2).contains(&b))
+    }
+
     pub fn volume_overlay(&self) -> bool {
         self.volume.is_some() && self.vol_t.is_some_and(|t| t.elapsed() < Duration::from_millis(1500))
     }

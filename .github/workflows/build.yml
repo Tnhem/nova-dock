@@ -1,0 +1,64 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked
+        working-directory: rust
+
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release --locked
+        working-directory: rust
+      - name: Assemble the download
+        run: |
+          name="nova-dock-v$(sed -n 's/^version = "\(.*\)"/\1/p' rust/Cargo.toml | head -1)-windows-x64"
+          mkdir -p "dist/$name"
+          cp -r rust/target/release/nova-dock.exe fonts README.md LICENSE "dist/$name/"
+          echo "name=$name" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.name }}
+          path: dist
+
+  # Pushing a tag such as v0.2.0 prepares a draft release; publishing it stays a manual step.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          name=$(ls)
+          [ "$name" = "nova-dock-$TAG-windows-x64" ] || { echo "tag $TAG doesn't match the version in Cargo.toml ($name)"; exit 1; }
+          zip -r "$name.zip" "$name"
+          sha256sum "$name.zip" | tee "$name.zip.sha256"
+          gh release create "$TAG" "$name.zip" "$name.zip.sha256" --repo "$GITHUB_REPOSITORY" --draft --title "nova-dock $TAG" --generate-notes

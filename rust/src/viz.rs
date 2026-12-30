@@ -1,12 +1,9 @@
 //! Visualizer styles. Each style draws into rows top..=bot of the canvas.
 
 use crate::canvas::{bayer, Canvas, W};
-use crate::config::Config;
-use crate::lkd::ClipPlayer;
 use std::f32::consts::PI;
 
-pub const STYLES: &[&str] =
-    &["bars", "segments", "mirror", "mountain", "scope", "waterfall", "radial", "warp", "dolphin", "pioneer"];
+pub const STYLES: &[&str] = &["bars", "segments", "mirror", "mountain", "scope", "waterfall", "radial", "warp", "dolphin"];
 
 /// One audio analysis result. Everything is 0..1 except wave (-1..1).
 #[derive(Clone)]
@@ -42,7 +39,7 @@ impl Frame {
     }
 }
 
-// ---------------- dolphin (Pioneer car stereo style) ----------------
+// ---------------- dolphin ----------------
 // silhouette facing right, centred on (0, 0), ~36 px long; y grows downward
 const DOLPHIN: &[(f32, f32)] = &[
     (18.0, 1.0), (15.0, 0.0), (13.0, -2.5), (10.0, -4.0), (3.0, -5.0), (-3.0, -10.5), (-3.5, -4.6), (-8.0, -3.6),
@@ -290,16 +287,9 @@ impl Visualizer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, c: &mut Canvas, style: &str, f: &Frame, top: i32, bot: i32, t: f64, cfg: &Config,
-                clips: &mut ClipPlayer, title: &str) {
-        let peaks = cfg.visualizer_peaks;
+    pub fn draw(&mut self, c: &mut Canvas, style: &str, f: &Frame, top: i32, bot: i32, t: f64, peaks: bool) {
         match style {
             "dolphin" => self.dolphin.draw(c, f, top, bot, t),
-            "pioneer" => {
-                if !clips.draw(c, top, bot, t, cfg, title, f.loud, f.playing) {
-                    bars(c, f, top, bot, peaks)
-                }
-            }
             "segments" => segments(c, f, top, bot, peaks),
             "mirror" => mirror(c, f, top, bot),
             "mountain" => mountain(c, f, top, bot),

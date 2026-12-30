@@ -1,6 +1,7 @@
 //! CPU / GPU / RAM / network readings without admin rights.
 //!
-//! CPU clock: PDH "% Processor Performance" x base clock. GPU: NVML (ships with the NVIDIA driver).
+//! CPU clock: PDH "% Processor Performance" x base clock. GPU: NVML (ships with the NVIDIA driver),
+//! else the generic readings in gpu.rs.
 //! CPU temperature: from a running HWiNFO (shared memory) or LibreHardwareMonitor (web server).
 
 use std::io::{Read, Write};
@@ -13,11 +14,11 @@ use windows::Win32::System::Performance::*;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Gpu {
     pub usage: u32,
-    pub clock: u32,
-    pub temp: u32,
+    pub clock: Option<u32>, // MHz
+    pub temp: Option<u32>,
     pub vram_used: u64,
     pub vram_total: u64,
 }
@@ -107,16 +108,12 @@ impl Nvml {
                 return None;
             }
             let (mut clk, mut t, mut m) = (0u32, 0u32, [0u64; 3]);
-            if let Some(f) = self.clock {
-                f(self.dev, 0, &mut clk); // NVML_CLOCK_GRAPHICS
-            }
-            if let Some(f) = self.temp {
-                f(self.dev, 0, &mut t); // NVML_TEMPERATURE_GPU
-            }
+            let clock = self.clock.filter(|f| f(self.dev, 0, &mut clk) == 0).map(|_| clk); // NVML_CLOCK_GRAPHICS
+            let temp = self.temp.filter(|f| f(self.dev, 0, &mut t) == 0).map(|_| t); // NVML_TEMPERATURE_GPU
             if let Some(f) = self.mem {
                 f(self.dev, &mut m); // total, free, used
             }
-            Some(Gpu { usage: u[0], clock: clk, temp: t, vram_used: m[2], vram_total: m[0] })
+            Some(Gpu { usage: u[0], clock, temp, vram_used: m[2], vram_total: m[0] })
         }
     }
 }
@@ -131,6 +128,11 @@ impl Drop for Nvml {
             }
         }
     }
+}
+
+#[cfg(test)]
+pub fn nvml_reading() -> Option<Gpu> {
+    Nvml::new().read()
 }
 
 const TEMP_LABELS: &[&str] = &[
@@ -271,12 +273,15 @@ pub struct System {
     net: (u64, u64, Instant),
     clock: CpuClock,
     nvml: Nvml,
+    generic_gpu: Option<crate::gpu::Generic>, // only without NVML
     temp: CpuTemp,
 }
 
 impl System {
     pub fn new() -> System {
         let (n_in, n_out) = net_totals();
+        let nvml = Nvml::new();
+        let generic_gpu = if nvml.read().is_none() { crate::gpu::Generic::new() } else { None };
         let mut s = System {
             hist: vec![0.0; 128],
             cpu: 0.0,
@@ -292,7 +297,8 @@ impl System {
             times: (0, 0),
             net: (n_in, n_out, Instant::now()),
             clock: CpuClock::new(),
-            nvml: Nvml::new(),
+            nvml,
+            generic_gpu,
             temp: CpuTemp::new(),
         };
         s.times = s.cpu_times();
@@ -326,7 +332,7 @@ impl System {
         }
         self.cpu_mhz = self.clock.mhz();
         self.cpu_temp = self.temp.read();
-        self.gpu = self.nvml.read();
+        self.gpu = self.nvml.read().or_else(|| self.generic_gpu.as_ref()?.read());
         let (n_in, n_out) = net_totals();
         let secs = self.net.2.elapsed().as_secs_f64().max(1e-3);
         self.down = n_in.saturating_sub(self.net.0) as f64 / secs;

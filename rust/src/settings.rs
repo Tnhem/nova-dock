@@ -3,8 +3,9 @@
 //! page / pause buttons are sent back on stdout.
 
 use crate::config::{self, Config, PAGES};
+use crate::hotkeys;
 use crate::text::fonts;
-use crate::tray::{autostart_enabled, clip_label, icon_rgba, set_autostart, PAGE_NAMES};
+use crate::tray::{autostart_enabled, icon_rgba, open_file, set_autostart, PAGE_NAMES};
 use crate::viz::STYLES;
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use serde_json::{json, Value};
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex};
 struct Feed {
     frame: Vec<bool>,
     status: String,
+    problem: String,
     paused: bool,
     raise: bool,
     ctx: Option<egui::Context>,
@@ -25,10 +27,14 @@ struct App {
     mtime: Option<std::time::SystemTime>,
     feed: Arc<Mutex<Feed>>,
     tex: Option<TextureHandle>,
-    clips: Vec<String>,
     devices: Vec<String>,
     autostart: bool,
+    tab: usize,
+    place: String,                  // weather place while it is being typed
+    capture: Option<(i32, String)>, // hotkey being set, and what was wrong with the last try
 }
+
+const TABS: &[&str] = &["Display", "Pages", "Music", "Sleep", "Alerts", "Hotkeys"];
 
 fn send(line: &str) {
     let mut out = std::io::stdout();
@@ -75,12 +81,12 @@ impl eframe::App for App {
             self.mtime = m;
             self.cfg = config::load(Some(&self.cfg));
         }
-        let (frame, status, paused, raise) = {
+        let (frame, status, problem, paused, raise) = {
             let mut f = self.feed.lock().unwrap();
             f.ctx.get_or_insert_with(|| ctx.clone());
             let r = f.raise;
             f.raise = false;
-            (f.frame.clone(), f.status.clone(), f.paused, r)
+            (f.frame.clone(), f.status.clone(), f.problem.clone(), f.paused, r)
         };
         if raise {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -117,125 +123,28 @@ impl eframe::App for App {
                     }
                 });
             });
+            if !problem.is_empty() {
+                ui.colored_label(ui.visuals().warn_fg_color, &problem);
+            }
             ui.add_space(6.0);
-
-            ui.columns(2, |cols| {
-                cols[0].group(|ui| {
-                    ui.strong("Pages");
-                    for (p, label) in PAGE_NAMES {
-                        let mut on = cfg.pages.iter().any(|x| x == p);
-                        if ui.checkbox(&mut on, *label).changed() {
-                            let mut pages: Vec<&str> =
-                                PAGES.iter().copied().filter(|q| if q == p { on } else { cfg.pages.iter().any(|x| x == q) }).collect();
-                            if pages.is_empty() {
-                                pages.push("clock");
-                            }
-                            set("pages", json!(pages));
-                        }
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Rotate every");
-                        number(ui, "rotate_seconds", cfg.rotate_seconds, 0, 3600);
-                        ui.label("s (0 = off)");
-                    });
-                });
-                cols[1].group(|ui| {
-                    ui.strong("Visualizer");
-                    let opts: Vec<(String, String)> =
-                        std::iter::once("auto").chain(STYLES.iter().copied()).map(|s| (s.to_string(), s.to_string())).collect();
-                    if let Some(v) = combo(ui, "viz", &cfg.visualizer, &opts, 140.0) {
-                        set("visualizer", v);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Auto: switch every");
-                        number(ui, "visualizer_auto_seconds", cfg.visualizer_auto_seconds, 5, 600);
-                        ui.label("s");
-                    });
-                    check(ui, "visualizer_peaks", cfg.visualizer_peaks, "Peak markers");
-                    check(ui, "auto_music", cfg.auto_music, "Show music while playing");
-                });
+            ui.horizontal(|ui| {
+                for (i, name) in TABS.iter().enumerate() {
+                    ui.selectable_value(&mut self.tab, i, *name);
+                }
             });
-
-            ui.group(|ui| {
-                ui.set_width(ui.available_width());
-                ui.strong("Pioneer clips");
-                egui::Grid::new("clips").num_columns(2).show(ui, |ui| {
-                    ui.label("Clip");
-                    let opts: Vec<(String, String)> = std::iter::once(("auto".to_string(), "auto (shuffle)".to_string()))
-                        .chain(self.clips.iter().map(|n| (n.clone(), clip_label(n))))
-                        .collect();
-                    if let Some(v) = combo(ui, "clip", &cfg.clip, &opts, 220.0) {
-                        set("clip", v);
-                    }
-                    ui.end_row();
-                    ui.label("Fit");
-                    ui.horizontal(|ui| {
-                        let opts: Vec<(String, String)> =
-                            ["fill", "fit", "stretch"].iter().map(|s| (s.to_string(), s.to_string())).collect();
-                        if let Some(v) = combo(ui, "fit", &cfg.clip_fit, &opts, 80.0) {
-                            set("clip_fit", v);
-                        }
-                        ui.label("Speed");
-                        number(ui, "clip_fps", cfg.clip_fps, 2, 30);
-                        ui.label("fps");
-                    });
-                    ui.end_row();
-                    ui.label("Auto");
-                    ui.horizontal(|ui| {
-                        ui.label("new clip every");
-                        number(ui, "clip_auto_seconds", cfg.clip_auto_seconds, 5, 3600);
-                        ui.label("s");
-                        check(ui, "clip_react", cfg.clip_react, "Faster with louder music");
-                    });
-                    ui.end_row();
-                });
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(ui.available_height() - 34.0).auto_shrink([false, false]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 7.0;
+                match TABS[self.tab] {
+                    "Display" => self.display(ui, &cfg),
+                    "Pages" => self.pages(ui, &cfg),
+                    "Music" => self.music(ui, &cfg),
+                    "Sleep" => sleep(ui, &cfg),
+                    "Alerts" => alerts(ui, &cfg),
+                    _ => self.hotkeys(ui, &cfg),
+                }
             });
-
-            ui.group(|ui| {
-                ui.set_width(ui.available_width());
-                ui.strong("Display");
-                egui::Grid::new("display").num_columns(2).show(ui, |ui| {
-                    ui.label("Brightness");
-                    let mut b = cfg.brightness;
-                    if ui.add(egui::Slider::new(&mut b, 1..=10)).changed() {
-                        set("brightness", b);
-                    }
-                    ui.end_row();
-                    check(ui, "clock_24h", cfg.clock_24h, "24-hour clock");
-                    check(ui, "clock_seconds_bar", cfg.clock_seconds_bar, "Clock seconds bar");
-                    ui.end_row();
-                    ui.label("Burn-in shift every");
-                    ui.horizontal(|ui| {
-                        number(ui, "pixel_shift_minutes", cfg.pixel_shift_minutes, 0, 60);
-                        ui.label("min (0 = off)");
-                    });
-                    ui.end_row();
-                    ui.label("Audio source");
-                    let opts: Vec<(String, String)> = std::iter::once((String::new(), "(default output)".to_string()))
-                        .chain(self.devices.iter().map(|d| (d.clone(), d.clone())))
-                        .collect();
-                    if let Some(v) = combo(ui, "dev", &cfg.audio_device, &opts, 240.0) {
-                        set("audio_device", v);
-                    }
-                    ui.end_row();
-                    ui.label("Font");
-                    let opts: Vec<(String, String)> = fonts().iter().map(|f| (f.key.clone(), f.label.clone())).collect();
-                    if let Some(v) = combo(ui, "font", &cfg.font, &opts, 240.0) {
-                        set("font", v);
-                    }
-                    ui.end_row();
-                    ui.label("Big clock");
-                    let opts = vec![
-                        ("classic".to_string(), "Classic".to_string()),
-                        ("pixel".to_string(), "Pixel (uses the font)".to_string()),
-                    ];
-                    if let Some(v) = combo(ui, "clockfont", &cfg.clock_font, &opts, 240.0) {
-                        set("clock_font", v);
-                    }
-                    ui.end_row();
-                });
-            });
-
+            ui.separator();
             ui.horizontal(|ui| {
                 if ui.checkbox(&mut self.autostart, "Start with Windows").changed() {
                     set_autostart(self.autostart);
@@ -245,14 +154,215 @@ impl eframe::App for App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     if ui.button("Open config.json").clicked() {
-                        let _ = std::process::Command::new("cmd")
-                            .args(["/c", "start", "", &config::config_path().display().to_string()])
-                            .spawn();
+                        open_file(&config::config_path());
+                    }
+                    if ui.button("Log").clicked() {
+                        open_file(&crate::log::path());
                     }
                 });
             });
         });
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+    items.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+fn grid(ui: &mut egui::Ui, id: &str, f: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(id).num_columns(2).spacing([14.0, 9.0]).show(ui, f);
+}
+
+fn sleep(ui: &mut egui::Ui, cfg: &Config) {
+    ui.label("Rests the screen to protect it from burn-in.");
+    ui.horizontal(|ui| {
+        ui.label("After");
+        number(ui, "sleep_minutes", cfg.sleep_minutes, 0, 600);
+        ui.label("min without keyboard or mouse (0 = never)");
+    });
+    ui.weak("Sound or a running timer keeps it awake.");
+    check(ui, "sleep_on_lock", cfg.sleep_on_lock, "When the PC is locked");
+    check(ui, "sleep_headset_off", cfg.sleep_headset_off, "When the headset is off");
+    ui.horizontal(|ui| {
+        ui.label("Then");
+        if let Some(v) = combo(ui, "sleepmode", &cfg.sleep_mode, &pairs(&[("off", "Blank the screen"), ("dim", "Dim the screen")]), 160.0) {
+            set("sleep_mode", v);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("While awake, shift the picture every");
+        number(ui, "pixel_shift_minutes", cfg.pixel_shift_minutes, 0, 60);
+        ui.label("min (0 = off)");
+    });
+}
+
+fn alerts(ui: &mut egui::Ui, cfg: &Config) {
+    check(ui, "low_battery_warning", cfg.low_battery_warning, "Warn when the headset battery is low");
+    ui.separator();
+    check(ui, "notifications", cfg.notifications, "Show Windows notifications");
+    ui.weak("Discord, mail and other apps. Message text appears on the dock, except while the PC is locked or the screen is asleep.");
+    ui.horizontal(|ui| {
+        ui.label("Show each for");
+        number(ui, "notification_seconds", cfg.notification_seconds, 1, 60);
+        ui.label("s");
+    });
+}
+
+impl App {
+    fn display(&mut self, ui: &mut egui::Ui, cfg: &Config) {
+        grid(ui, "display", |ui| {
+            ui.label("Brightness");
+            let mut b = cfg.brightness;
+            if ui.add(egui::Slider::new(&mut b, 1..=10)).changed() {
+                set("brightness", b);
+            }
+            ui.end_row();
+            ui.label("Font");
+            let opts: Vec<(String, String)> = fonts().iter().map(|f| (f.key.clone(), f.label.clone())).collect();
+            if let Some(v) = combo(ui, "font", &cfg.font, &opts, 240.0) {
+                set("font", v);
+            }
+            ui.end_row();
+            ui.label("Big clock");
+            if let Some(v) = combo(ui, "clockfont", &cfg.clock_font, &pairs(&[("classic", "Classic"), ("pixel", "Pixel (uses the font)")]), 240.0) {
+                set("clock_font", v);
+            }
+            ui.end_row();
+        });
+        check(ui, "clock_24h", cfg.clock_24h, "24-hour clock");
+        check(ui, "clock_seconds_bar", cfg.clock_seconds_bar, "Clock seconds bar");
+    }
+
+    fn pages(&mut self, ui: &mut egui::Ui, cfg: &Config) {
+        ui.columns(2, |cols| {
+            for (i, (p, label)) in PAGE_NAMES.iter().enumerate() {
+                let mut on = cfg.pages.iter().any(|x| x == p);
+                if cols[i % 2].checkbox(&mut on, *label).changed() {
+                    let mut pages: Vec<&str> =
+                        PAGES.iter().copied().filter(|q| if q == p { on } else { cfg.pages.iter().any(|x| x == q) }).collect();
+                    if pages.is_empty() {
+                        pages.push("clock");
+                    }
+                    set("pages", json!(pages));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Change page every");
+            number(ui, "rotate_seconds", cfg.rotate_seconds, 0, 3600);
+            ui.label("s (0 = off)");
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Weather for");
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.place).hint_text("Istanbul, Turkey").desired_width(180.0));
+            if edit.lost_focus() {
+                if self.place != cfg.weather_location {
+                    set("weather_location", self.place.trim());
+                }
+            } else if !edit.has_focus() {
+                self.place = cfg.weather_location.clone();
+            }
+            check(ui, "weather_fahrenheit", cfg.weather_fahrenheit, "°F");
+        });
+        ui.weak("The place name is sent to open-meteo.com while the weather page is on.");
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Timer");
+            number(ui, "timer_minutes", cfg.timer_minutes, 1, 1440);
+            ui.label("min");
+            if ui.button("Start / pause").clicked() {
+                send("TIMER TOGGLE");
+            }
+            if ui.button("Stop").clicked() {
+                send("TIMER RESET");
+            }
+        });
+    }
+
+    fn music(&mut self, ui: &mut egui::Ui, cfg: &Config) {
+        check(ui, "auto_music", cfg.auto_music, "Show the music page while a media app plays");
+        check(ui, "music_progress", cfg.music_progress, "Progress bar");
+        check(ui, "visualizer_peaks", cfg.visualizer_peaks, "Peak markers");
+        grid(ui, "music", |ui| {
+            ui.label("Visualizer");
+            let opts: Vec<(String, String)> =
+                std::iter::once("auto").chain(STYLES.iter().copied()).map(|s| (s.to_string(), s.to_string())).collect();
+            if let Some(v) = combo(ui, "viz", &cfg.visualizer, &opts, 240.0) {
+                set("visualizer", v);
+            }
+            ui.end_row();
+            ui.label("Auto: switch every");
+            ui.horizontal(|ui| {
+                number(ui, "visualizer_auto_seconds", cfg.visualizer_auto_seconds, 5, 600);
+                ui.label("s");
+            });
+            ui.end_row();
+            ui.label("Audio source");
+            let opts: Vec<(String, String)> = std::iter::once((String::new(), "(default output)".to_string()))
+                .chain(self.devices.iter().map(|d| (d.clone(), d.clone())))
+                .collect();
+            if let Some(v) = combo(ui, "dev", &cfg.audio_device, &opts, 240.0) {
+                set("audio_device", v);
+            }
+            ui.end_row();
+        });
+    }
+
+    fn hotkeys(&mut self, ui: &mut egui::Ui, cfg: &Config) {
+        self.capture_key(ui, cfg);
+        grid(ui, "hotkeys", |ui| {
+            for &(id, what) in hotkeys::ACTIONS {
+                ui.label(what);
+                let current = hotkeys::combo(&cfg.hotkeys, id);
+                ui.horizontal(|ui| {
+                    let waiting = self.capture.as_ref().is_some_and(|c| c.0 == id);
+                    let label = if waiting { "Press keys..." } else if current.is_empty() { "(none)" } else { current };
+                    if ui.add_sized([150.0, 20.0], egui::Button::new(label)).clicked() {
+                        self.capture = if waiting { None } else { Some((id, String::new())) };
+                    }
+                    if !current.is_empty() && ui.small_button("Clear").clicked() {
+                        set("hotkeys", json!(hotkeys::with(&cfg.hotkeys, id, "")));
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        match &self.capture {
+            Some((_, e)) if !e.is_empty() => ui.colored_label(ui.visuals().warn_fg_color, e),
+            Some(_) => ui.weak("Hold Ctrl, Alt or Shift and press a key. Esc cancels."),
+            None => ui.weak("Click a combination to change it."),
+        };
+    }
+
+    fn capture_key(&mut self, ui: &mut egui::Ui, cfg: &Config) {
+        let Some((id, _)) = self.capture else { return };
+        let pressed = ui.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                _ => None,
+            })
+        });
+        let Some((key, m)) = pressed else { return };
+        if key == egui::Key::Escape {
+            self.capture = None;
+            return;
+        }
+        let mut combo = String::new();
+        for (on, name) in [(m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")] {
+            if on {
+                combo += name;
+            }
+        }
+        combo += key.name();
+        match hotkeys::parse(&combo) {
+            Ok(_) => {
+                set("hotkeys", json!(hotkeys::with(&cfg.hotkeys, id, &combo)));
+                self.capture = None;
+            }
+            Err(e) => self.capture = Some((id, e)),
+        }
     }
 }
 
@@ -272,6 +382,8 @@ pub fn run() -> anyhow::Result<()> {
                     .collect();
             } else if let Some(s) = line.strip_prefix("STATUS ") {
                 g.status = s.to_string();
+            } else if let Some(s) = line.strip_prefix("PROBLEM ") {
+                g.problem = s.to_string();
             } else if let Some(p) = line.strip_prefix("PAUSED ") {
                 g.paused = p == "1";
             } else if line == "RAISE" {
@@ -286,19 +398,22 @@ pub fn run() -> anyhow::Result<()> {
             c.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     });
+    let cfg = config::load(None);
     let app = App {
-        cfg: config::load(None),
+        place: cfg.weather_location.clone(),
+        cfg,
         mtime: config::mtime(),
         feed,
         tex: None,
-        clips: crate::lkd::ClipPlayer::new(config::data_dir().join("clips")).names,
         devices: crate::audio::output_devices(),
         autostart: autostart_enabled(),
+        tab: 0,
+        capture: None,
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("nova-dock")
-            .with_inner_size([440.0, 720.0])
+            .with_inner_size([440.0, 580.0])
             .with_resizable(false)
             .with_icon(egui::IconData { rgba: icon_rgba(true), width: 32, height: 32 }),
         ..Default::default()

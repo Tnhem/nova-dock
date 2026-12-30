@@ -1,10 +1,12 @@
 //! WASAPI loopback capture + spectrum analysis.
 
+use crate::log;
 use crate::viz::Frame;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use realfft::RealFftPlanner;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const N: usize = 4096;
 const BANDS: usize = 64;
@@ -16,6 +18,7 @@ struct Shared {
 
 pub struct Audio {
     _stream: cpal::Stream,
+    dead: Arc<AtomicBool>, // the device went away
     shared: Arc<Mutex<Shared>>,
     fft: Arc<dyn realfft::RealToComplex<f32>>,
     window: Vec<f32>,
@@ -36,6 +39,49 @@ pub fn output_devices() -> Vec<String> {
         .and_then(|h| h.output_devices().ok())
         .map(|ds| ds.filter_map(|d| d.name().ok()).collect())
         .unwrap_or_default()
+}
+
+/// Ids of the default output and of every connected one, e.g. to notice a switch from speakers to headset.
+fn outputs() -> windows::core::Result<Vec<String>> {
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let id = |d: IMMDevice| -> windows::core::Result<String> {
+            let p = d.GetId()?;
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            Ok(s)
+        };
+        let mut all = vec![devices.GetDefaultAudioEndpoint(eRender, eConsole).and_then(id).unwrap_or_default()];
+        let list = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        for i in 0..list.GetCount()? {
+            all.push(list.Item(i).and_then(id)?);
+        }
+        all[1..].sort();
+        Ok(all)
+    }
+}
+
+/// Counts changes of the output devices, checked every 2 s in a thread.
+pub fn watch_outputs() -> Arc<std::sync::atomic::AtomicU32> {
+    let changes = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let ch = changes.clone();
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let mut last = outputs().ok();
+        while Arc::strong_count(&ch) > 1 {
+            std::thread::sleep(Duration::from_secs(2));
+            let now = outputs().ok();
+            if now != last {
+                last = now;
+                ch.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+    changes
 }
 
 impl Audio {
@@ -65,7 +111,12 @@ impl Audio {
             s.buf.drain(..n);
             s.buf.extend_from_slice(&mono[mono.len() - n..]);
         };
-        let err = |e| eprintln!("audio stream error: {e}");
+        let dead = Arc::new(AtomicBool::new(false));
+        let d = dead.clone();
+        let err = move |e| {
+            log!("audio stream error: {e}");
+            d.store(true, Ordering::Relaxed);
+        };
         // building an *input* stream on an output device = WASAPI loopback
         let stream = match cfg.sample_format() {
             cpal::SampleFormat::F32 => device.build_input_stream(
@@ -101,6 +152,7 @@ impl Audio {
         let window = (0..N).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (N - 1) as f32).cos()).collect();
         Ok(Audio {
             _stream: stream,
+            dead,
             shared,
             fft: RealFftPlanner::<f32>::new().plan_fft_forward(N),
             window,
@@ -113,6 +165,10 @@ impl Audio {
             bass_avg: 0.0,
             last_beat: None,
         })
+    }
+
+    pub fn dead(&self) -> bool {
+        self.dead.load(Ordering::Relaxed)
     }
 
     pub fn playing(&self) -> bool {
